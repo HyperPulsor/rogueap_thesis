@@ -1,0 +1,6 @@
+{
+    "require": {
+        "vlucas/phpdotenv": "^5",
+        "dapphp/radius": "^3.0",
+    }
+}
