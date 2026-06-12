@@ -80,13 +80,10 @@ thesis_rogueap/
 ```env
 RADIUS_SERVER = '<your-radius-server-ip>'
 RADIUS_SECRET = '<your-radius-shared-secret>'
-```
-
-**AES key** (loaded from `.env` via `index.php:9`):
-```
 FAS_KEY = '<64-char hex string — must match the fas_key set in OpenNDS config>'
 ```
-This key must match the FAS secret configured in OpenNDS on the AP device.
+
+The `FAS_KEY` must match the FAS secret configured in OpenNDS on the AP device.
 
 ### Deployment Steps (AWS EC2)
 
@@ -104,11 +101,123 @@ This key must match the FAS secret configured in OpenNDS on the AP device.
    php composer.phar install
    ```
 
-4. **Configure `.env`** with your RADIUS server IP and secret.
+4. **Copy `.env.example` to `.env`:**
+   ```bash
+   cp .env.example .env
+   ```
 
 5. **Set up web server** (Apache/Nginx) pointing to `thesis_rogueap/` as document root.
 
-6. **Configure OpenNDS** on the rogue AP device to point FAS to this server's IP/hostname (see OpenWrt Router Setup below).
+6. **Configure `.env`** with your FreeRADIUS server IP and shared secret (see FreeRADIUS Setup below).
+
+7. **Configure OpenNDS** on the rogue AP device to point FAS to this server's IP/hostname (see OpenWrt Router Setup below).
+
+---
+
+## FreeRADIUS Setup
+
+FreeRADIUS acts as the authentication backend. When a user submits credentials on the fake SSO page, `auth_radius.php` forwards them to FreeRADIUS via the RADIUS protocol. FreeRADIUS can be installed on the same EC2 instance as the PHP server or on a separate machine.
+
+### Installation (Ubuntu)
+
+```bash
+sudo apt update
+sudo apt install freeradius
+```
+
+### Configure the RADIUS Client
+
+A RADIUS client is any machine allowed to send authentication requests to FreeRADIUS. The PHP server (`auth_radius.php`) is the client here.
+
+Edit `/etc/freeradius/3.0/clients.conf` and add:
+
+```
+client php_server {
+    ipaddr      = <IP-of-your-PHP-server>
+    secret      = <your-radius-shared-secret>
+    shortname   = thesis_rogueap
+}
+```
+
+> If the PHP server and FreeRADIUS are on the **same machine**, use `ipaddr = 127.0.0.1`.
+
+The `secret` here must exactly match `RADIUS_SECRET` in `thesis_rogueap/.env`.
+
+### Add Test Users
+
+For research purposes, add the following to `/etc/freeradius/3.0/users`:
+
+```
+testuser1   Cleartext-Password := "testpassword1"
+testuser2   Cleartext-Password := "testpassword2"
+
+DEFAULT Auth-Type := Accept
+```
+
+The `DEFAULT Auth-Type := Accept` entry must be placed **after** any specific user entries. It acts as a catch-all that accepts any credential not matched by a named entry above it — useful in a rogue AP experiment where the goal is to let all victims through regardless of what password they enter.
+
+> In a production university deployment, FreeRADIUS would be configured to proxy authentication to the institution's LDAP/Active Directory instead of using local users. The `DEFAULT` catch-all would be removed in that case.
+
+### Configure the Listening Interface
+
+By default FreeRADIUS listens on all interfaces on UDP port 1812. Verify in `/etc/freeradius/3.0/radiusd.conf`:
+
+```
+listen {
+    type        = auth
+    ipaddr      = *
+    port        = 1812
+}
+```
+
+If FreeRADIUS is on the same machine as the PHP server, restrict it to localhost only:
+
+```
+listen {
+    type        = auth
+    ipaddr      = 127.0.0.1
+    port        = 1812
+}
+```
+
+### Start and Enable FreeRADIUS
+
+```bash
+# Test config before starting (check for errors)
+sudo freeradius -X
+
+# Start the service
+sudo systemctl start freeradius
+
+# Enable on boot
+sudo systemctl enable freeradius
+```
+
+### Test Authentication
+
+Use `radtest` to verify FreeRADIUS is accepting credentials before connecting the PHP server:
+
+```bash
+radtest <username> <password> 127.0.0.1 0 <your-radius-shared-secret>
+```
+
+A successful response looks like:
+
+```
+Received Access-Accept Id 0 from 127.0.0.1:1812
+```
+
+A failed authentication returns `Access-Reject`.
+
+### EC2 Security Group Rules
+
+If FreeRADIUS is on a **separate** machine from the PHP server, open UDP port 1812 inbound in the EC2 security group, scoped to the PHP server's IP only:
+
+| Type | Protocol | Port | Source |
+|---|---|---|---|
+| Custom UDP | UDP | 1812 | `<PHP-server-IP>/32` |
+
+If both are on the **same** EC2 instance, no inbound rule is needed — traffic stays on localhost.
 
 ---
 
